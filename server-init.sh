@@ -3,11 +3,11 @@ set -uo pipefail
 
 # ============================================================================
 # JO-SI Server Init - Debian/Ubuntu 服务器初始配置脚本
-# Version: 1.5.0
+# Version: 1.6.0
 # Repository: https://github.com/JogoLeo/server-init
 # ============================================================================
 
-SCRIPT_VERSION="1.5.0"
+SCRIPT_VERSION="1.6.0"
 REPO_URL="https://github.com/JogoLeo/server-init"
 LOG_FILE="/var/log/server-init.log"
 
@@ -85,6 +85,31 @@ confirm() {
         [yY][eE][sS]|[yY]) return 0 ;;
         *) return 1 ;;
     esac
+}
+
+# 二次确认：重要/耗时/有副作用的操作用，防止误触
+# 第一次 y/N，第二次必须完整输入 YES（大小写不敏感）
+confirm_danger() {
+    local message="${1:-确认执行此操作？}"
+    echo -e "${YELLOW}${BOLD}──────────────────────────────────────────────────────────${NC}"
+    echo -e "${YELLOW}${BOLD}  二次确认: ${message}${NC}"
+    echo -e "${YELLOW}${BOLD}──────────────────────────────────────────────────────────${NC}"
+
+    echo -e "${GRAY}第 1 步：${NC}"
+    if ! confirm "是否继续？"; then
+        echo -e "${GRAY}已取消${NC}"
+        return 1
+    fi
+
+    echo -e "${GRAY}第 2 步：请输入 ${WHITE}YES${GRAY}（完整三个字母）确认执行，其它输入均视为取消${NC}"
+    local answer answer_upper
+    read -r -p "请输入: " answer
+    answer_upper=$(echo "$answer" | tr '[:lower:]' '[:upper:]')
+    if [[ "$answer_upper" != "YES" ]]; then
+        echo -e "${GRAY}已取消${NC}"
+        return 1
+    fi
+    return 0
 }
 
 # 确保 SSH 特权分离目录存在
@@ -714,7 +739,7 @@ DROPEOF
     echo -e "${YELLOW}══════════════════════════════════════════════════════════${NC}"
     echo ""
 
-    if confirm "是否现在重启 SSH 服务？"; then
+    if confirm_danger "重启 SSH 服务（会短暂中断连接，请确认密钥登录可用）？"; then
         # 自动检测 SSH 服务名（ssh.service 或 sshd.service）
         local ssh_service="sshd"
         if systemctl list-unit-files ssh.service 2>/dev/null | grep -q "^ssh\.service"; then
@@ -875,7 +900,7 @@ ufw_menu() {
                 break_end
                 ;;
             2)
-                if confirm "⚠️  确认关闭防火墙？这将降低服务器安全性！"; then
+                if confirm_danger "关闭防火墙（降低服务器安全性，仅调试时建议）？"; then
                     ufw disable
                     log_warn "防火墙已关闭"
                 fi
@@ -1752,7 +1777,7 @@ _install_panel_from_github() {
     echo -e "${YELLOW}══════════════════════════════════════════════════════════${NC}"
     echo ""
 
-    if ! confirm "确认安装 ${name}？"; then
+    if ! confirm_danger "安装第三方面板 ${name}（会修改系统配置并开放面板端口）？"; then
         return 0
     fi
 
@@ -1837,7 +1862,7 @@ xui_menu() {
 # 11. 一键安装 Docker
 # ============================================================================
 install_docker() {
-    if confirm "确认安装 Docker？"; then
+    if confirm_danger "安装 Docker（会安装系统依赖并重启相关服务）？"; then
         log_info "开始安装 Docker..."
         bash <(curl -sSL https://xuanyuan.cloud/docker.sh)
         log_success "Docker 安装完成"
@@ -1872,7 +1897,7 @@ configure_docker_mirror() {
 
         case "$choice" in
             1)
-                if confirm "确认更换 Docker 镜像源为 docker.1ms.run？"; then
+                if confirm_danger "更换 Docker 镜像源为 docker.1ms.run（会重启 Docker 服务）？"; then
                     mkdir -p /etc/docker
                     cat > /etc/docker/daemon.json << 'DOCKER'
 {
@@ -1886,7 +1911,7 @@ DOCKER
                 break_end
                 ;;
             2)
-                if confirm "确认执行 1ms 一键换源脚本？"; then
+                if confirm_danger "执行 1ms 一键换源脚本（第三方脚本，会修改系统配置）？"; then
                     sudo bash -c "$(curl -sSL https://n3.ink/helper)"
                     log_success "1ms 一键换源完成"
                 fi
@@ -2002,7 +2027,7 @@ check_update() {
 
     if _version_gt "$latest_version" "$SCRIPT_VERSION"; then
         echo ""
-        if confirm "发现新版本 v${latest_version}，是否更新？"; then
+        if confirm_danger "更新脚本到 v${latest_version}（会替换当前脚本文件）？"; then
             _do_update && exit 0
         fi
     elif [[ "$latest_version" == "$SCRIPT_VERSION" ]]; then
@@ -2024,7 +2049,7 @@ auto_check_update() {
         echo -e "${YELLOW}══════════════════════════════════════════════════════════${NC}"
         echo -e "${YELLOW}发现新版本 ${NC}${CYAN}v${latest_version}${NC}${YELLOW}，当前 v${SCRIPT_VERSION}${NC}"
         echo -e "${YELLOW}══════════════════════════════════════════════════════════${NC}"
-        if confirm "是否现在更新？"; then
+        if confirm_danger "更新脚本到 v${latest_version}（会替换当前脚本文件）？"; then
             if _do_update; then
                 exit 0
             fi
@@ -2247,11 +2272,49 @@ ip_quality_check() {
     echo -e "  ${GRAY}耗时通常 1-3 分钟，请耐心等待${NC}"
     echo ""
 
+    if ! confirm_danger "执行 IP 质量体检（耗时 1-3 分钟）？"; then
+        return 0
+    fi
+
     local script="/tmp/ip-quality-check.sh"
     log_info "下载体检脚本..."
     if ! curl -fsSL --connect-timeout 10 --max-time 60 "https://IP.Check.Place" -o "$script"; then
         log_error "下载失败，请检查网络"
         echo -e "${YELLOW}也可手动执行: bash <(curl -sL IP.Check.Place)${NC}"
+        return 1
+    fi
+
+    bash "$script"
+    local rc=$?
+    rm -f "$script"
+    return $rc
+}
+
+# ============================================================================
+# 16. NetQuality 网络质量体检
+# ============================================================================
+net_quality_check() {
+    log_info "启动 NetQuality 网络质量体检..."
+
+    echo ""
+    echo -e "${CYAN}══════════════════════════════════════════════════════════${NC}"
+    echo -e "${WHITE}  NetQuality 网络质量体检（Net.Check.Place · xykt/NetQuality）${NC}"
+    echo -e "${CYAN}══════════════════════════════════════════════════════════${NC}"
+    echo -e "  检测内容：BGP 信息、本地策略、接入信息、三网 TCP 大包延迟、"
+    echo -e "            三网回程路由、国内测速、国际互连（七大模块）"
+    echo -e "  支持 IPv4/IPv6 双栈，进入后为交互界面，可选延迟/低数据/指定地区模式"
+    echo -e "  ${GRAY}完整检测耗时较长（数分钟），请用 screen/tmux 或保持连接${NC}"
+    echo ""
+
+    if ! confirm_danger "执行 NetQuality 网络质量体检（耗时数分钟）？"; then
+        return 0
+    fi
+
+    local script="/tmp/net-quality-check.sh"
+    log_info "下载体检脚本..."
+    if ! curl -fsSL --connect-timeout 10 --max-time 60 "https://Net.Check.Place" -o "$script"; then
+        log_error "下载失败，请检查网络"
+        echo -e "${YELLOW}也可手动执行: bash <(curl -Ls Net.Check.Place)${NC}"
         return 1
     fi
 
@@ -2289,6 +2352,7 @@ main_menu() {
         echo -e "  ${WHITE}13.${NC}  版本管理与更新"
         echo -e "  ${WHITE}14.${NC}  Reality 目标域名检测"
         echo -e "  ${WHITE}15.${NC}  IP 质量体检"
+        echo -e "  ${WHITE}16.${NC}  NetQuality 网络质量体检"
         echo -e "  ${WHITE} 0.${NC}  退出脚本"
         echo ""
         echo -e "${CYAN}══════════════════════════════════════════════════════════${NC}"
@@ -2313,6 +2377,7 @@ main_menu() {
             13) version_menu;           ;;
             14) reality_checker;        break_end ;;
             15) ip_quality_check;       break_end ;;
+            16) net_quality_check;      break_end ;;
             [rR])
                 PUBLIC_IP_V4=""
                 PUBLIC_IP_V6=""

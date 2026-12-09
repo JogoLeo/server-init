@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.6.0] - 2026-12-09
+
+### Added
+
+- **NetQuality 网络质量体检**（菜单 16）：集成 [xykt/NetQuality](https://github.com/xykt/NetQuality)（`Net.Check.Place`），涵盖 BGP 信息、本地策略、接入信息、三网 TCP 大包延迟、三网回程路由、国内测速、国际互连七大模块，支持 IPv4/IPv6 双栈与交互模式
+- **二次确认机制**：新增 `confirm_danger()`，第一步 `y/N`、第二步必须完整输入 `YES` 才执行，防止误触
+
+### Changed
+
+- **重要功能增加二次确认**：SSH 服务重启、关闭防火墙、x-ui / 3x-ui 安装、Docker 安装、Docker 镜像源更换、1ms 一键换源、脚本更新（手动+自动）、IP 质量体检、NetQuality 体检，共 10 处。轻量交互（如"继续检测其它域名""覆盖密钥对"）保持单次确认
+
 ## [1.5.0] - 2026-12-09
 
 ### Added

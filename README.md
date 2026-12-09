@@ -21,6 +21,7 @@ Debian/Ubuntu 服务器初始配置脚本，用于在新装 Debian 或 Ubuntu �
 | 13 | 版本管理与更新 | 检查更新、查看版本 |
 | 14 | Reality 目标域名检测 | 检测域名是否适合作为 Reality 目标（TLS1.3/X25519/CDN/被墙） |
 | 15 | IP 质量体检 | IP 类型、欺诈评分、流媒体解锁、回程路由（IP.Check.Place） |
+| 16 | NetQuality 网络质量体检 | BGP、三网延迟/回程、国内外测速七大模块（Net.Check.Place） |
 
 ## 系统要求
 
@@ -301,6 +302,27 @@ bash <(curl -sSL https://xuanyuan.cloud/docker.sh)
 - 检测内容：IP 类型与原生性、欺诈评分、流媒体/DNS/邮件端口、三网回程路由与延迟、TikTok / ChatGPT / Netflix 可用性
 - 脚本下载到 `/tmp` 执行，执行完自动清理
 - 等价于手动执行：`bash <(curl -sL IP.Check.Place)`
+
+### 16. NetQuality 网络质量体检
+
+调用 [xykt/NetQuality](https://github.com/xykt/NetQuality)（`Net.Check.Place`）做网络质量体检。
+
+- 七大模块：BGP 信息、本地策略、接入信息、三网 TCP 大包延迟、三网回程路由、国内测速、国际互连
+- 支持 IPv4/IPv6 双栈，中英文双语；运行后进入交互界面，可选延迟模式、低数据模式、指定地区回程（`-R 省份`）
+- 脚本下载到 `/tmp` 执行，执行完自动清理
+- 等价于手动执行：`bash <(curl -Ls Net.Check.Place)`，交互模式 `bash <(curl -Ls Check.Place) -N`
+- 完整检测耗时数分钟，建议用 `screen` / `tmux` 保持会话
+
+## 二次确认机制
+
+为防止误触，以下重要操作需要**两步确认**：第一步 `y/N`，第二步必须完整输入 `YES`（大小写均可）才执行，其它任何输入都视为取消：
+
+- SSH 服务重启、关闭防火墙
+- x-ui / 3x-ui 安装、Docker 安装、Docker 镜像源更换、1ms 一键换源
+- 脚本更新（手动检查与启动时自动检查）
+- IP 质量体检、NetQuality 网络质量体检
+
+轻量交互（如"继续检测其它域名""覆盖已有密钥对"）仍保持单次确认。
 
 ## 日志
 
