@@ -68,6 +68,25 @@ bash <(curl -sL https://gh-proxy.org/https://raw.githubusercontent.com/JogoLeo/s
 ```bash
 bash <(wget -qO- https://gh-proxy.org/https://raw.githubusercontent.com/JogoLeo/server-init/main/server-init.sh)
 ```
+
+### 5. 用 si 快捷命令再次打开（推荐）
+
+脚本首次以 root 运行时，会自动安装到 `/usr/local/bin/si`。之后无需再记路径或下载，直接：
+
+```bash
+sudo si
+```
+
+root 用户直接 `si` 即可。本地文件方式和管道方式都会自安装；管道方式会从仓库重新下载脚本。
+
+```bash
+# 确认是否已安装
+ls -l /usr/local/bin/si
+
+# 卸载快捷命令（只删命令，不影响已做的配置）
+sudo rm -f /usr/local/bin/si
+```
+
 ## 功能详细说明
 
 ### 1. APT 换源（清华源）
@@ -106,7 +125,34 @@ bash <(wget -qO- https://gh-proxy.org/https://raw.githubusercontent.com/JogoLeo/
 - 自动创建 SSH 特权分离目录 `/run/sshd`，避免容器 / 重启后出现 `Missing privilege separation directory` 错误
 - 配置修改前自动备份
 - 重启前进行配置语法检查（`sshd -t`）
+- **安全前置**：先确认 `/root/.ssh/authorized_keys` 有可用公钥，才允许关闭密码登录；公钥为空时直接中止，避免把自己锁在外面
 - 提示用户保持当前连接并测试新连接
+
+#### 关闭密码登录后的 VNC 登录
+
+**先理清一件事**：`PasswordAuthentication no` 只关闭 SSH 协议的密码认证，**跟 VNC 无关**。VNC 是另一套图形桌面协议，有自己的认证体系，SSH 的密钥/密码设置不会改变它。
+
+| 场景 | 登录方式 | 是否受 SSH 关密码影响 |
+|------|----------|----------------------|
+| 云厂商网页 VNC / KVM（如控制台的 VNC） | 走云厂商账号鉴权，打开控制台即可 | 不受影响 |
+| 自建 VNC（TigerVNC / x11vnc 等） | 用 `vncpasswd` 设置的 **VNC 独立密码**，与系统用户密码无关 | 不受影响 |
+| SSH 隧道 + VNC（推荐） | 先 `ssh -L` 建隧道（用密钥认证），VNC 客户端连本地端口 | 隧道用密钥，VNC 仍用 VNC 密码 |
+
+自建 VNC 的典型连接步骤：
+
+```bash
+# 1. 服务器上设置 VNC 独立密码（首次/需要改密码时）
+vncpasswd
+
+# 2. 本地建立 SSH 隧道（端口按实际改；密钥登录，不再需要密码）
+ssh -N -L 5901:127.0.0.1:5901 -p <你的SSH端口> root@服务器IP
+
+# 3. 另一个终端用 VNC 客户端连接本机回环地址
+#    地址填 127.0.0.1:5901，提示时输入第 1 步设置的 VNC 密码
+vncviewer 127.0.0.1:5901
+```
+
+注意：VNC 协议本身是明文，**不要直接把 5900/5901 暴露到公网**。要么走上面的 SSH 隧道，要么只绑定 `127.0.0.1` 并配合防火墙白名单。
 
 ### 4. 安装 Fail2Ban
 

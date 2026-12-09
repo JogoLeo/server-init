@@ -3,11 +3,11 @@ set -uo pipefail
 
 # ============================================================================
 # JO-SI Server Init - Debian/Ubuntu 服务器初始配置脚本
-# Version: 1.3.1
+# Version: 1.4.0
 # Repository: https://github.com/JogoLeo/server-init
 # ============================================================================
 
-SCRIPT_VERSION="1.3.1"
+SCRIPT_VERSION="1.4.0"
 REPO_URL="https://github.com/JogoLeo/server-init"
 LOG_FILE="/var/log/server-init.log"
 
@@ -107,6 +107,50 @@ d /run/sshd 0755 root root -
 TMPEOF
         systemd-tmpfiles --create /etc/tmpfiles.d/server-init-sshd.conf 2>/dev/null || true
         log_info "已写入 tmpfiles.d 持久化配置"
+    fi
+}
+
+# ============================================================================
+# 快捷命令 si：首次运行把脚本装到 /usr/local/bin/si，之后 root 执行 si 即可再次打开
+# 支持两种运行方式：
+#   - 本地文件（bash server-init.sh）：直接复制当前文件
+#   - 管道运行（bash <(curl ...)）：从仓库重新下载，避免 /dev/fd 不可复制
+# 安装失败不阻断主流程。
+# ============================================================================
+SI_INSTALL_PATH="/usr/local/bin/si"
+SI_RAW_URL="https://raw.githubusercontent.com/JogoLeo/server-init/main/server-init.sh"
+SI_PROXY_URL="https://gh-proxy.org/${SI_RAW_URL}"
+
+install_shortcut() {
+    mkdir -p /usr/local/bin 2>/dev/null || return 0
+
+    local tmp
+    tmp=$(mktemp) || return 0
+
+    if [[ -f "$0" && -r "$0" ]]; then
+        cp -f "$0" "$tmp" 2>/dev/null || { rm -f "$tmp"; return 0; }
+    else
+        # 管道方式：$0 通常是 /dev/fd/63，本地没有可复制的副本
+        if ! curl -fsSL --connect-timeout 8 --max-time 30 "$SI_PROXY_URL" -o "$tmp" 2>/dev/null; then
+            curl -fsSL --connect-timeout 8 --max-time 30 "$SI_RAW_URL" -o "$tmp" 2>/dev/null || {
+                rm -f "$tmp"; return 0
+            }
+        fi
+    fi
+
+    # 防止把 404 页面之类错误内容装成 si
+    grep -q 'SCRIPT_VERSION=' "$tmp" 2>/dev/null || { rm -f "$tmp"; return 0; }
+
+    if [[ -f "$SI_INSTALL_PATH" ]] && cmp -s "$tmp" "$SI_INSTALL_PATH"; then
+        rm -f "$tmp"
+        return 0
+    fi
+
+    if mv -f "$tmp" "$SI_INSTALL_PATH" 2>/dev/null; then
+        chmod 755 "$SI_INSTALL_PATH"
+        log_info "快捷命令已安装：以后 root 执行 si 即可打开脚本（卸载：rm -f $SI_INSTALL_PATH）"
+    else
+        rm -f "$tmp"
     fi
 }
 
@@ -475,6 +519,19 @@ harden_ssh() {
         _add_ssh_key "$pubkey"
     done
 
+    # ── 安全前置：确认密钥可用后才允许关闭密码登录 ──
+    # 顺序很重要：若 authorized_keys 为空就关掉密码登录，
+    # 一旦当前 SSH 连接断开（或重启 SSH），就只能靠 VNC / 云控制台救场。
+    if [[ ! -s /root/.ssh/authorized_keys ]]; then
+        log_error "authorized_keys 为空，未配置任何可用公钥"
+        echo -e "${RED}错误：/root/.ssh/authorized_keys 为空，没有可用公钥${NC}"
+        echo -e "${YELLOW}关闭 SSH 密码登录前必须先配置公钥，否则 SSH 重启后将无法登录。${NC}"
+        echo -e "请重新运行【SSH 登录管理】，选择 1（生成密钥对）或 2（输入已有公钥）。"
+        echo -e "${GRAY}如确实只想用 VNC / 云控制台登录，需手动编辑 sshd_config，本脚本已中止。${NC}"
+        return 1
+    fi
+    log_success "已确认存在可用公钥，继续关闭 SSH 密码登录"
+
     # 修改 SSH 配置
     log_info "修改 SSH 配置..."
 
@@ -523,10 +580,11 @@ harden_ssh() {
     echo -e "${YELLOW}══════════════════════════════════════════════════════════${NC}"
     echo -e "${YELLOW}重要提示:${NC}"
     echo -e "  1. SSH 端口已更改为: ${CYAN}${new_port}${NC}"
-    echo -e "  2. 密码登录已禁用，仅支持密钥登录"
-    echo -e "  3. 请在重启 SSH 前确保已配置好密钥登录"
+    echo -e "  2. 密钥登录已启用，密码登录已关闭（仅对 SSH 生效）"
+    echo -e "  3. 已确认 /root/.ssh/authorized_keys 存在可用公钥"
     echo -e "  4. 如启用了 UFW，请先在『防火墙管理』中放行 ${new_port}/tcp"
     echo -e "  5. 建议新开一个终端测试连接后再继续"
+    echo -e "  6. ${CYAN}VNC 不受影响${NC}：VNC 用自己的独立认证，详见 README「VNC 登录」"
     echo -e "${YELLOW}══════════════════════════════════════════════════════════${NC}"
     echo ""
 
@@ -5101,6 +5159,9 @@ main() {
     mkdir -p /var/log
     touch "$LOG_FILE"
     log_info "脚本启动，版本: $SCRIPT_VERSION"
+
+    # 安装 si 快捷命令（失败不阻断主流程）
+    install_shortcut
 
     # 检测系统版本
     detect_os

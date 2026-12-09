@@ -2,6 +2,21 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.4.0] - 2026-12-09
+
+### Added
+
+- **快捷命令 si**：脚本首次以 root 运行时自动安装到 `/usr/local/bin/si`，之后 root 直接执行 `si` 即可再次打开脚本。本地文件方式直接复制，管道运行（`bash <(curl ...)`）从仓库下载；安装内容会校验，失败不阻断主流程。卸载：`rm -f /usr/local/bin/si`
+
+### Changed
+
+- **SSH 登录管理**：调整为先确认 `/root/.ssh/authorized_keys` 存在可用公钥，才关闭密码登录；公钥为空时直接中止，避免 SSH 重启后锁死。同步更新提示文案，明确"密钥登录已启用、密码登录已关闭（仅对 SSH 生效）"
+
+### Docs
+
+- 新增 **关闭密码登录后的 VNC 登录** 说明：澄清 `PasswordAuthentication no` 只作用于 SSH，不影响 VNC；覆盖云控制台 VNC、自建 VNC（`vncpasswd` 独立密码）、SSH 隧道 + VNC 三种场景，并提示不要把 VNC 端口直接暴露公网
+- README 新增 `si` 快捷命令用法
+
 ## [1.3.1] - 2026-10-22
 
 ### Fixed
