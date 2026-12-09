@@ -3,11 +3,11 @@ set -uo pipefail
 
 # ============================================================================
 # JO-SI Server Init - Debian/Ubuntu 服务器初始配置脚本
-# Version: 1.4.0
+# Version: 1.4.1
 # Repository: https://github.com/JogoLeo/server-init
 # ============================================================================
 
-SCRIPT_VERSION="1.4.0"
+SCRIPT_VERSION="1.4.1"
 REPO_URL="https://github.com/JogoLeo/server-init"
 LOG_FILE="/var/log/server-init.log"
 
@@ -545,6 +545,46 @@ harden_ssh() {
         fi
     }
 
+    # Ubuntu 22.04+/24.04 的 sshd_config 开头有 Include /etc/ssh/sshd_config.d/*.conf，
+    # 云镜像常放 50-cloud-init.conf 写 PasswordAuthentication yes。
+    # OpenSSH 采用「首次出现的值优先」，主配置末尾写的 no 会被 drop-in 的 yes 抢先生效。
+    # 对策：放一个 00- 前缀的 drop-in（排序最前），并注释掉其它 drop-in 里的冲突项。
+    _sshd_apply_dropin() {
+        local conf_dir="/etc/ssh/sshd_config.d"
+        local dropin="${conf_dir}/00-server-init.conf"
+        local port="$1"
+        local f key
+
+        if [[ ! -d "$conf_dir" ]]; then
+            log_info "sshd_config.d 目录不存在，跳过 drop-in 处理"
+            return 0
+        fi
+
+        # 注释掉其它 drop-in 里会抢先生效的指令（保留原文便于回滚）
+        for f in "$conf_dir"/*.conf; do
+            [[ -f "$f" ]] || continue
+            [[ "$f" == "$dropin" ]] && continue
+            for key in PasswordAuthentication KbdInteractiveAuthentication \
+                       ChallengeResponseAuthentication PubkeyAuthentication \
+                       PermitRootLogin Port; do
+                sed -i -E "s/^([[:space:]]*)${key}([[:space:]]|$)/# server-init-disabled: \1${key}\2/" "$f" 2>/dev/null || true
+            done
+        done
+
+        # 00- 前缀保证在 50-cloud-init.conf 之前被 Include
+        cat > "$dropin" << 'DROPEOF'
+# 由 server-init 生成：优先级最高的 SSH 安全设置
+# OpenSSH 采用「首次出现的值优先」，本文件用 00- 前缀确保先生效
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PubkeyAuthentication yes
+PermitRootLogin prohibit-password
+DROPEOF
+        echo "Port ${port}" >> "$dropin"
+        chmod 644 "$dropin"
+        log_info "已写入 $dropin"
+    }
+
     # 禁用密码登录
     sshd_set "PasswordAuthentication" "no"
 
@@ -562,6 +602,9 @@ harden_ssh() {
     # 启用 root 用户密钥登录
     sshd_set "PermitRootLogin" "prohibit-password"
 
+    # 同步 sshd_config.d drop-in，解决 Ubuntu 24.04 cloud-init 覆盖问题
+    _sshd_apply_dropin "$new_port"
+
     # 确保特权分离目录存在（避免 sshd -t 及启动时报 Missing privilege separation directory）
     _ensure_sshd_privsep_dir
 
@@ -574,6 +617,26 @@ harden_ssh() {
         cp "$sshd_backup" "$sshd_config"
         return 1
     fi
+
+    # 验证实际生效值（sshd -T 会合并 Include 的 drop-in，是最终生效配置）
+    # 这一步能抓出「主配置写了 no、但 sshd_config.d 里 yes 先生效」的覆盖问题
+    local eff_pw eff_pub eff_kbd
+    eff_pw=$(sshd -T 2>/dev/null | awk '$1=="passwordauthentication"{print $2}' | head -1)
+    eff_pub=$(sshd -T 2>/dev/null | awk '$1=="pubkeyauthentication"{print $2}' | head -1)
+    eff_kbd=$(sshd -T 2>/dev/null | awk '$1=="kbdinteractiveauthentication"{print $2}' | head -1)
+    log_info "sshd -T 生效值: password=${eff_pw:-未知}, pubkey=${eff_pub:-未知}, kbdinteractive=${eff_kbd:-未知}"
+    if [[ "$eff_pw" != "no" || "$eff_pub" != "yes" || "$eff_kbd" != "no" ]]; then
+        log_error "认证配置实际生效值与预期不符"
+        echo -e "${RED}错误：sshd -T 显示的实际生效值不符合预期：${NC}"
+        echo -e "  passwordauthentication = ${eff_pw:-未知}（应为 no）"
+        echo -e "  pubkeyauthentication = ${eff_pub:-未知}（应为 yes）"
+        echo -e "  kbdinteractiveauthentication = ${eff_kbd:-未知}（应为 no）"
+        echo -e "${YELLOW}通常是 /etc/ssh/sshd_config.d/*.conf 中有更高优先级的覆盖项。${NC}"
+        echo -e "排查命令: ${CYAN}sshd -T | grep -E 'passwordauth|pubkeyauth|kbdinteractive'${NC}"
+        echo -e "${GRAY}本次未重启 SSH，请修复后再试；也可用 VNC / 云控制台救场。${NC}"
+        return 1
+    fi
+    log_success "已验证 sshd -T 生效值：密钥登录开启、密码登录关闭"
 
     # 提示用户
     echo ""

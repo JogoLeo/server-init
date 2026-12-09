@@ -116,6 +116,7 @@ sudo rm -f /usr/local/bin/si
 - 启用密钥登录：`PubkeyAuthentication yes`
 - 启用 root 密钥登录：`PermitRootLogin prohibit-password`
 - 自动检测 SSH 服务名（`ssh.service` 或 `sshd.service`），兼容 Debian/Ubuntu
+- **处理 `sshd_config.d` 覆盖**（Ubuntu 22.04+/24.04 关键修复）：云镜像自带的 `50-cloud-init.conf` 常写 `PasswordAuthentication yes`，而 OpenSSH 采用「首次出现的值优先」，主配置末尾的 `no` 会被抢先的 `yes` 覆盖。脚本会生成排序最前的 `00-server-init.conf` 写入安全项，并注释掉其它 drop-in 中的冲突指令，最后用 `sshd -T` 校验实际生效值
 - **自动识别 systemd socket 激活**（Ubuntu 24.04+/26.04、Debian 13+ 默认启用）：
   - socket 模式下通过 `ssh.socket.d` drop-in 覆盖 `ListenStream` 切换端口
   - 执行 `daemon-reload` 后重启 `ssh.socket`，不再采用 mask 掉 socket 的旧做法（26.04 上会失败并可能导致重启失联）

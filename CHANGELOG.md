@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.4.1] - 2026-12-09
+
+### Fixed
+
+- **SSH 登录管理**：修复 Ubuntu 24.04 上"已关闭密码登录但 `sshd -T` 仍显示 `passwordauthentication yes`"的问题。根因是 `sshd_config` 开头的 `Include /etc/ssh/sshd_config.d/*.conf` 会先加载云镜像自带的 `50-cloud-init.conf`（内含 `PasswordAuthentication yes`），而 OpenSSH 采用「首次出现的值优先」，主配置末尾写的 `no` 被抢先生效的 `yes` 覆盖。现在：
+  - 生成 `/etc/ssh/sshd_config.d/00-server-init.conf`（`00-` 前缀排序最前）写入全部安全项
+  - 注释掉其它 drop-in 中冲突的认证/端口指令（保留原文便于回滚）
+  - 配置生效后用 `sshd -T` 校验实际值，不符则中止并提示排查命令
+
 ## [1.4.0] - 2026-12-09
 
 ### Added
