@@ -100,6 +100,14 @@ sudo rm -f /usr/local/bin/si
 
 也可以随时在菜单 13「版本管理与更新」里手动检查。
 
+若检查更新提示「无法获取最新版本信息」，可先手动验证网络：
+
+```bash
+curl -sL https://raw.githubusercontent.com/JogoLeo/server-init/main/server-init.sh | grep SCRIPT_VERSION
+# 国内不通时试反代
+curl -sL https://gh-proxy.org/https://raw.githubusercontent.com/JogoLeo/server-init/main/server-init.sh | grep SCRIPT_VERSION
+```
+
 ## 功能详细说明
 
 ### 1. APT 换源（清华源）

@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.6.1] - 2026-12-09
+
+### Fixed
+
+- **GitHub 地址自适应**：修复 `_detect_gh_raw_base()` 的日志写到 stdout，被 `$(_github_raw_url ...)` 命令替换捕获、混进 URL 的问题。该 bug 导致：
+  - 面板安装报 `curl: (3) bad range in URL position 3`（日志里的 `[INFO]` 被 curl 当成 URL glob）
+  - 检查更新报「无法获取最新版本信息」（URL 被污染，拉取失败）
+  - 现在探测状态信息改写到 stderr（终端仍可见），stdout 只输出干净 URL
+- **统一下载**：新增 `_download_raw()` 统一处理 raw 文件下载（自适应地址 + 内容校验），检查更新与面板安装共用；下载失败时打印实际地址与手动命令便于排查
+
 ## [1.6.0] - 2026-12-09
 
 ### Added

@@ -3,11 +3,11 @@ set -uo pipefail
 
 # ============================================================================
 # JO-SI Server Init - Debian/Ubuntu 服务器初始配置脚本
-# Version: 1.6.0
+# Version: 1.6.1
 # Repository: https://github.com/JogoLeo/server-init
 # ============================================================================
 
-SCRIPT_VERSION="1.6.0"
+SCRIPT_VERSION="1.6.1"
 REPO_URL="https://github.com/JogoLeo/server-init"
 LOG_FILE="/var/log/server-init.log"
 
@@ -187,19 +187,41 @@ _detect_gh_raw_base() {
     [[ -n "$GH_RAW_BASE" ]] && return 0
 
     local probe="https://raw.githubusercontent.com/JogoLeo/server-init/main/server-init.sh"
+    local msg
     if curl -fsSL --connect-timeout 5 --max-time 10 "$probe" -o /dev/null 2>/dev/null; then
         GH_RAW_BASE="https://raw.githubusercontent.com"
-        log_info "GitHub 直连可用，使用直连地址"
+        msg="GitHub 直连可用，使用直连地址"
+        log "INFO: $msg"
     else
         GH_RAW_BASE="https://gh-proxy.org/https://raw.githubusercontent.com"
-        log_warn "GitHub 直连不可用，自动切换到 gh-proxy 反代"
+        msg="GitHub 直连不可用，自动切换到 gh-proxy 反代"
+        log "WARN: $msg"
     fi
+    # 状态信息必须写到 stderr：本函数常被 $( _github_raw_url ... ) 捕获，
+    # 任何 stdout 输出都会污染 URL（曾导致 curl: bad range in URL）
+    echo "[网络探测] $msg" >&2
 }
 
 # 拼接 raw 文件地址：$1 = 仓库路径（如 JogoLeo/server-init/main/server-init.sh）
 _github_raw_url() {
     _detect_gh_raw_base
     echo "${GH_RAW_BASE}/${1}"
+}
+
+# 下载 raw 文件到目标路径（统一走自适应地址，带重试与内容校验）
+# $1=仓库路径  $2=输出文件  $3=期望内容关键字（可选）
+_download_raw() {
+    local raw_path="$1" out="$2" keyword="${3:-}"
+    local url
+    url=$(_github_raw_url "$raw_path")
+
+    if curl -fsSL --connect-timeout 5 --max-time 60 "$url" -o "$out" 2>/dev/null; then
+        if [[ -n "$keyword" ]] && ! grep -q "$keyword" "$out" 2>/dev/null; then
+            return 1
+        fi
+        return 0
+    fi
+    return 1
 }
 
 # ============================================================================
@@ -1781,15 +1803,17 @@ _install_panel_from_github() {
         return 0
     fi
 
-    # 自适应地址：直连优先，失败自动用 gh-proxy
+    # 自适应地址：直连优先，失败自动用 gh-proxy（统一走 _download_raw）
     install_url=$(_github_raw_url "$raw_path")
     log_info "安装地址: $install_url"
 
     # 下载到临时文件再执行，便于校验和报错（管道方式在部分环境不稳定）
     local tmp
     tmp=$(mktemp) || { log_error "创建临时文件失败"; return 1; }
-    if ! curl -fsSL --connect-timeout 5 --max-time 60 "$install_url" -o "$tmp"; then
-        log_error "下载 ${name} 安装脚本失败"
+    if ! _download_raw "$raw_path" "$tmp" ''; then
+        log_error "下载 ${name} 安装脚本失败（地址: $install_url）"
+        echo -e "${RED}下载失败${NC}，可手动尝试："
+        echo -e "  ${CYAN}bash <(curl -Ls ${install_url})${NC}"
         rm -f "$tmp"
         return 1
     fi
@@ -1959,10 +1983,14 @@ show_version() {
 # 获取远程仓库最新版本号（静默，供手动/自动检查共用）
 # 输出：版本号字符串；失败返回 1
 _fetch_latest_version() {
-    local raw_url
-    raw_url=$(_github_raw_url "JogoLeo/server-init/main/server-init.sh")
-    curl -fsSL --connect-timeout 5 --max-time 20 "$raw_url" 2>/dev/null | \
-        grep '^SCRIPT_VERSION=' | head -1 | cut -d'"' -f2
+    local tmp
+    tmp=$(mktemp) || return 1
+    if ! _download_raw "JogoLeo/server-init/main/server-init.sh" "$tmp" '^SCRIPT_VERSION='; then
+        rm -f "$tmp"
+        return 1
+    fi
+    grep '^SCRIPT_VERSION=' "$tmp" | head -1 | cut -d'"' -f2
+    rm -f "$tmp"
 }
 
 # 比较两个版本号：$1 > $2 时返回 0（用 sort -V 做自然排序）
