@@ -3,11 +3,11 @@ set -uo pipefail
 
 # ============================================================================
 # JO-SI Server Init - Debian/Ubuntu 服务器初始配置脚本
-# Version: 1.4.1
+# Version: 1.5.0
 # Repository: https://github.com/JogoLeo/server-init
 # ============================================================================
 
-SCRIPT_VERSION="1.4.1"
+SCRIPT_VERSION="1.5.0"
 REPO_URL="https://github.com/JogoLeo/server-init"
 LOG_FILE="/var/log/server-init.log"
 
@@ -118,8 +118,6 @@ TMPEOF
 # 安装失败不阻断主流程。
 # ============================================================================
 SI_INSTALL_PATH="/usr/local/bin/si"
-SI_RAW_URL="https://raw.githubusercontent.com/JogoLeo/server-init/main/server-init.sh"
-SI_PROXY_URL="https://gh-proxy.org/${SI_RAW_URL}"
 
 install_shortcut() {
     mkdir -p /usr/local/bin 2>/dev/null || return 0
@@ -131,11 +129,12 @@ install_shortcut() {
         cp -f "$0" "$tmp" 2>/dev/null || { rm -f "$tmp"; return 0; }
     else
         # 管道方式：$0 通常是 /dev/fd/63，本地没有可复制的副本
-        if ! curl -fsSL --connect-timeout 8 --max-time 30 "$SI_PROXY_URL" -o "$tmp" 2>/dev/null; then
-            curl -fsSL --connect-timeout 8 --max-time 30 "$SI_RAW_URL" -o "$tmp" 2>/dev/null || {
-                rm -f "$tmp"; return 0
-            }
-        fi
+        # 用自适应地址（直连优先，失败自动用 gh-proxy）
+        local dl_url
+        dl_url=$(_github_raw_url "JogoLeo/server-init/main/server-init.sh")
+        curl -fsSL --connect-timeout 8 --max-time 30 "$dl_url" -o "$tmp" 2>/dev/null || {
+            rm -f "$tmp"; return 0
+        }
     fi
 
     # 防止把 404 页面之类错误内容装成 si
@@ -152,6 +151,30 @@ install_shortcut() {
     else
         rm -f "$tmp"
     fi
+}
+
+# ============================================================================
+# GitHub raw 地址自适应：根据网络环境决定用直连还是 gh-proxy 反代
+# 结果缓存在 GH_RAW_BASE，避免每次下载都重复探测
+# ============================================================================
+GH_RAW_BASE=""
+_detect_gh_raw_base() {
+    [[ -n "$GH_RAW_BASE" ]] && return 0
+
+    local probe="https://raw.githubusercontent.com/JogoLeo/server-init/main/server-init.sh"
+    if curl -fsSL --connect-timeout 5 --max-time 10 "$probe" -o /dev/null 2>/dev/null; then
+        GH_RAW_BASE="https://raw.githubusercontent.com"
+        log_info "GitHub 直连可用，使用直连地址"
+    else
+        GH_RAW_BASE="https://gh-proxy.org/https://raw.githubusercontent.com"
+        log_warn "GitHub 直连不可用，自动切换到 gh-proxy 反代"
+    fi
+}
+
+# 拼接 raw 文件地址：$1 = 仓库路径（如 JogoLeo/server-init/main/server-init.sh）
+_github_raw_url() {
+    _detect_gh_raw_base
+    echo "${GH_RAW_BASE}/${1}"
 }
 
 # ============================================================================
@@ -425,10 +448,42 @@ harden_ssh() {
         log_info "SSH 端口将从 $current_port 更改为 $new_port"
     fi
 
+    # ── 选择密钥登录用户 ──
+    echo ""
+    echo -e "${CYAN}══════════════════════════════════════════════════════════${NC}"
+    echo -e "${WHITE}  选择密钥登录用户${NC}"
+    echo -e "${CYAN}══════════════════════════════════════════════════════════${NC}"
+    echo ""
+    echo -e "  ${WHITE}1.${NC} root   —— 密钥放到 /root/.ssh，保留 root 密钥登录"
+    echo -e "  ${WHITE}2.${NC} ubuntu —— 密钥放到 /home/ubuntu/.ssh，禁用 root 直登（更安全）"
+    echo ""
+    read -r -p "请选择 [1/2，默认1]: " user_choice
+    user_choice=${user_choice:-1}
+
+    local ssh_user ssh_home permit_root
+    case "$user_choice" in
+        2)
+            ssh_user="ubuntu"
+            ssh_home="/home/ubuntu"
+            permit_root="no"
+            if ! id ubuntu &>/dev/null; then
+                log_error "用户 ubuntu 不存在，无法配置"
+                echo -e "${RED}错误：系统里没有 ubuntu 用户，请先创建后再运行${NC}"
+                return 1
+            fi
+            ;;
+        *)
+            ssh_user="root"
+            ssh_home="/root"
+            permit_root="prohibit-password"
+            ;;
+    esac
+    log_info "密钥登录用户: $ssh_user (家目录 $ssh_home)"
+
     # ── SSH 密钥管理 ──
     echo ""
     echo -e "${CYAN}══════════════════════════════════════════════════════════${NC}"
-    echo -e "${WHITE}  SSH 密钥管理${NC}"
+    echo -e "${WHITE}  SSH 密钥管理（用户: ${ssh_user}）${NC}"
     echo -e "${CYAN}══════════════════════════════════════════════════════════${NC}"
     echo ""
     echo -e "  ${WHITE}1.${NC} 自动生成新的密钥对（RSA 4096位）"
@@ -438,11 +493,15 @@ harden_ssh() {
     read -r -p "请选择 [1/2/3，默认1]: " key_choice
     key_choice=${key_choice:-1}
 
-    # 确保 .ssh 目录和 authorized_keys 存在
-    mkdir -p /root/.ssh
-    chmod 700 /root/.ssh
-    touch /root/.ssh/authorized_keys
-    chmod 600 /root/.ssh/authorized_keys
+    # 确保 .ssh 目录和 authorized_keys 存在，属主设为目标用户
+    local ssh_dir="${ssh_home}/.ssh"
+    local auth_keys="${ssh_dir}/authorized_keys"
+    mkdir -p "$ssh_dir"
+    chmod 700 "$ssh_dir"
+    touch "$auth_keys"
+    chmod 600 "$auth_keys"
+    chown -R "${ssh_user}:${ssh_user}" "$ssh_dir" 2>/dev/null || \
+        log_warn "无法修改 $ssh_dir 属主（非 root 用户可忽略）"
 
     # 辅助函数：添加公钥前检查重复
     _add_ssh_key() {
@@ -450,11 +509,11 @@ harden_ssh() {
         # 提取 key 部分（去掉注释）进行比较
         local key_part
         key_part=$(echo "$key" | awk '{print $1" "$2}')
-        if grep -qF "$key_part" /root/.ssh/authorized_keys 2>/dev/null; then
+        if grep -qF "$key_part" "$auth_keys" 2>/dev/null; then
             log_warn "公钥已存在，跳过添加: ${key:0:30}..."
             echo -e "${YELLOW}公钥已存在，跳过${NC}"
         else
-            echo "$key" >> /root/.ssh/authorized_keys
+            echo "$key" >> "$auth_keys"
             log_info "已添加公钥: ${key:0:30}..."
             echo -e "${GREEN}公钥已添加${NC}"
         fi
@@ -464,24 +523,25 @@ harden_ssh() {
         1)
             # 自动生成密钥对
             log_info "生成 SSH 密钥对..."
-            if [[ -f /root/.ssh/id_rsa ]]; then
+            if [[ -f "${ssh_dir}/id_rsa" ]]; then
                 echo -e "${YELLOW}检测到已有密钥对:${NC}"
-                ls -la /root/.ssh/id_rsa* 2>/dev/null
+                ls -la "${ssh_dir}"/id_rsa* 2>/dev/null
                 if ! confirm "已有密钥对，是否覆盖生成新的？"; then
                     log_info "保留现有密钥对"
                 else
-                    ssh-keygen -t rsa -b 4096 -f /root/.ssh/id_rsa -N "" 2>&1 | tee -a "$LOG_FILE"
+                    ssh-keygen -t rsa -b 4096 -f "${ssh_dir}/id_rsa" -N "" 2>&1 | tee -a "$LOG_FILE"
                     log_success "新密钥对已生成"
                 fi
             else
-                ssh-keygen -t rsa -b 4096 -f /root/.ssh/id_rsa -N "" 2>&1 | tee -a "$LOG_FILE"
+                ssh-keygen -t rsa -b 4096 -f "${ssh_dir}/id_rsa" -N "" 2>&1 | tee -a "$LOG_FILE"
                 log_success "密钥对已生成"
             fi
+            chown "${ssh_user}:${ssh_user}" "${ssh_dir}"/id_rsa* 2>/dev/null || true
             echo ""
             echo -e "${CYAN}当前公钥:${NC}"
-            cat /root/.ssh/id_rsa.pub
+            cat "${ssh_dir}/id_rsa.pub"
             echo ""
-            echo -e "${YELLOW}请保存此公钥，用于远程登录${NC}"
+            echo -e "${YELLOW}请保存此公钥，用于 ${ssh_user} 用户登录${NC}"
             ;;
         2)
             # 手动输入公钥
@@ -503,9 +563,9 @@ harden_ssh() {
 
     # 显示当前 authorized_keys
     echo ""
-    echo -e "${CYAN}当前 authorized_keys 中的公钥:${NC}"
-    if [[ -s /root/.ssh/authorized_keys ]]; then
-        cat /root/.ssh/authorized_keys
+    echo -e "${CYAN}${ssh_user} 的 authorized_keys 中的公钥:${NC}"
+    if [[ -s "$auth_keys" ]]; then
+        cat "$auth_keys"
     else
         echo -e "${YELLOW}（空）${NC}"
     fi
@@ -522,15 +582,15 @@ harden_ssh() {
     # ── 安全前置：确认密钥可用后才允许关闭密码登录 ──
     # 顺序很重要：若 authorized_keys 为空就关掉密码登录，
     # 一旦当前 SSH 连接断开（或重启 SSH），就只能靠 VNC / 云控制台救场。
-    if [[ ! -s /root/.ssh/authorized_keys ]]; then
+    if [[ ! -s "$auth_keys" ]]; then
         log_error "authorized_keys 为空，未配置任何可用公钥"
-        echo -e "${RED}错误：/root/.ssh/authorized_keys 为空，没有可用公钥${NC}"
+        echo -e "${RED}错误：${auth_keys} 为空，没有可用公钥${NC}"
         echo -e "${YELLOW}关闭 SSH 密码登录前必须先配置公钥，否则 SSH 重启后将无法登录。${NC}"
         echo -e "请重新运行【SSH 登录管理】，选择 1（生成密钥对）或 2（输入已有公钥）。"
         echo -e "${GRAY}如确实只想用 VNC / 云控制台登录，需手动编辑 sshd_config，本脚本已中止。${NC}"
         return 1
     fi
-    log_success "已确认存在可用公钥，继续关闭 SSH 密码登录"
+    log_success "已确认 ${ssh_user} 存在可用公钥，继续关闭 SSH 密码登录"
 
     # 修改 SSH 配置
     log_info "修改 SSH 配置..."
@@ -553,6 +613,7 @@ harden_ssh() {
         local conf_dir="/etc/ssh/sshd_config.d"
         local dropin="${conf_dir}/00-server-init.conf"
         local port="$1"
+        local permit_root="$2"
         local f key
 
         if [[ ! -d "$conf_dir" ]]; then
@@ -578,8 +639,8 @@ harden_ssh() {
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 PubkeyAuthentication yes
-PermitRootLogin prohibit-password
 DROPEOF
+        echo "PermitRootLogin ${permit_root}" >> "$dropin"
         echo "Port ${port}" >> "$dropin"
         chmod 644 "$dropin"
         log_info "已写入 $dropin"
@@ -599,11 +660,12 @@ DROPEOF
     # 更改 SSH 端口
     sshd_set "Port" "$new_port"
 
-    # 启用 root 用户密钥登录
-    sshd_set "PermitRootLogin" "prohibit-password"
+    # root 登录策略：选 ubuntu 用户时禁用 root 直登，选 root 时保留密钥登录
+    sshd_set "PermitRootLogin" "$permit_root"
+    log_info "PermitRootLogin = $permit_root（登录用户: $ssh_user）"
 
     # 同步 sshd_config.d drop-in，解决 Ubuntu 24.04 cloud-init 覆盖问题
-    _sshd_apply_dropin "$new_port"
+    _sshd_apply_dropin "$new_port" "$permit_root"
 
     # 确保特权分离目录存在（避免 sshd -t 及启动时报 Missing privilege separation directory）
     _ensure_sshd_privsep_dir
@@ -643,11 +705,12 @@ DROPEOF
     echo -e "${YELLOW}══════════════════════════════════════════════════════════${NC}"
     echo -e "${YELLOW}重要提示:${NC}"
     echo -e "  1. SSH 端口已更改为: ${CYAN}${new_port}${NC}"
-    echo -e "  2. 密钥登录已启用，密码登录已关闭（仅对 SSH 生效）"
-    echo -e "  3. 已确认 /root/.ssh/authorized_keys 存在可用公钥"
-    echo -e "  4. 如启用了 UFW，请先在『防火墙管理』中放行 ${new_port}/tcp"
-    echo -e "  5. 建议新开一个终端测试连接后再继续"
-    echo -e "  6. ${CYAN}VNC 不受影响${NC}：VNC 用自己的独立认证，详见 README「VNC 登录」"
+    echo -e "  2. 密钥登录用户: ${CYAN}${ssh_user}${NC}，密码登录已关闭（仅对 SSH 生效）"
+    echo -e "  3. 已确认 ${ssh_home}/.ssh/authorized_keys 存在可用公钥"
+    echo -e "  4. root 登录策略: ${CYAN}PermitRootLogin ${permit_root}${NC}"
+    echo -e "  5. 如启用了 UFW，请先在『防火墙管理』中放行 ${new_port}/tcp"
+    echo -e "  6. 建议新开一个终端测试连接后再继续"
+    echo -e "  7. ${CYAN}VNC 不受影响${NC}：VNC 用自己的独立认证，详见 README「VNC 登录」"
     echo -e "${YELLOW}══════════════════════════════════════════════════════════${NC}"
     echo ""
 
@@ -1676,36 +1739,98 @@ LIMITING
 }
 
 # ============================================================================
-# 10. 一键安装 x-ui 面板
+# 10. x-ui 面板合集
 # ============================================================================
-install_xui() {
+
+# 通用安装器：$1=显示名  $2=raw 路径（相对 raw.githubusercontent.com）
+_install_panel_from_github() {
+    local name="$1" raw_path="$2"
+    local install_url
+
     echo -e "${YELLOW}══════════════════════════════════════════════════════════${NC}"
-    echo -e "${YELLOW}注意: 此脚本来自第三方（yonggekkk/x-ui-yg），请确认您信任该来源${NC}"
+    echo -e "${YELLOW}注意: 此脚本来自第三方（${name}），请确认您信任该来源${NC}"
     echo -e "${YELLOW}══════════════════════════════════════════════════════════${NC}"
     echo ""
 
-    if confirm "确认安装 x-ui 面板？"; then
-        log_info "开始安装 x-ui 面板..."
-
-        # 在子 shell 中执行，防止外部脚本的 exit 导致主脚本退出
-        (
-            if command -v wget &>/dev/null; then
-                bash <(wget -qO- https://gh-proxy.org/https://raw.githubusercontent.com/yonggekkk/x-ui-yg/main/install.sh)
-            elif command -v curl &>/dev/null; then
-                bash <(curl -sSL https://gh-proxy.org/https://raw.githubusercontent.com/yonggekkk/x-ui-yg/main/install.sh)
-            else
-                echo -e "${RED}错误: 未找到 wget 或 curl，请先安装${NC}"
-                exit 1
-            fi
-        )
-
-        local exit_code=$?
-        if [[ $exit_code -eq 0 ]]; then
-            log_success "x-ui 面板安装完成"
-        else
-            log_error "x-ui 面板安装异常，退出码: $exit_code"
-        fi
+    if ! confirm "确认安装 ${name}？"; then
+        return 0
     fi
+
+    # 自适应地址：直连优先，失败自动用 gh-proxy
+    install_url=$(_github_raw_url "$raw_path")
+    log_info "安装地址: $install_url"
+
+    # 下载到临时文件再执行，便于校验和报错（管道方式在部分环境不稳定）
+    local tmp
+    tmp=$(mktemp) || { log_error "创建临时文件失败"; return 1; }
+    if ! curl -fsSL --connect-timeout 5 --max-time 60 "$install_url" -o "$tmp"; then
+        log_error "下载 ${name} 安装脚本失败"
+        rm -f "$tmp"
+        return 1
+    fi
+
+    # 在子 shell 中执行，防止外部脚本的 exit 导致主脚本退出
+    (
+        bash "$tmp"
+    )
+    local exit_code=$?
+    rm -f "$tmp"
+
+    if [[ $exit_code -eq 0 ]]; then
+        log_success "${name} 安装完成"
+    else
+        log_error "${name} 安装异常，退出码: $exit_code"
+    fi
+    return $exit_code
+}
+
+# ygkkk x-ui
+install_xui_ygkkk() {
+    _install_panel_from_github "yonggekkk/x-ui-yg" \
+        "yonggekkk/x-ui-yg/main/install.sh"
+}
+
+# mhsanaei 3x-ui
+install_xui_3xui() {
+    _install_panel_from_github "mhsanaei/3x-ui" \
+        "mhsanaei/3x-ui/master/install.sh"
+}
+
+xui_menu() {
+    while true; do
+        clear
+        echo -e "${CYAN}══════════════════════════════════════════════════════════${NC}"
+        echo -e "${WHITE}              x-ui 面板合集${NC}"
+        echo -e "${CYAN}══════════════════════════════════════════════════════════${NC}"
+        echo ""
+        echo -e "  ${WHITE}1.${NC} x-ui（yonggekkk/x-ui-yg）"
+        echo -e "  ${WHITE}2.${NC} 3x-ui（mhsanaei/3x-ui）"
+        echo -e "${CYAN}──────────────────────────────────────────────────────────${NC}"
+        echo -e "  ${GRAY}两者均为第三方脚本，请确认来源可信后再安装${NC}"
+        echo -e "  ${GRAY}安装地址按网络环境自动选择直连或 gh-proxy 反代${NC}"
+        echo -e "${CYAN}──────────────────────────────────────────────────────────${NC}"
+        echo -e "  ${WHITE}0.${NC} 返回主菜单"
+        echo -e "${CYAN}══════════════════════════════════════════════════════════${NC}"
+        echo ""
+        read -e -p "请输入你的选择: " choice
+        case "$choice" in
+            1)
+                install_xui_ygkkk
+                break_end
+                ;;
+            2)
+                install_xui_3xui
+                break_end
+                ;;
+            0)
+                break
+                ;;
+            *)
+                echo -e "${RED}无效选择${NC}"
+                break_end
+                ;;
+        esac
+    done
 }
 
 # ============================================================================
@@ -1806,13 +1931,65 @@ show_version() {
     echo -e "${CYAN}══════════════════════════════════════════════════════════${NC}"
 }
 
+# 获取远程仓库最新版本号（静默，供手动/自动检查共用）
+# 输出：版本号字符串；失败返回 1
+_fetch_latest_version() {
+    local raw_url
+    raw_url=$(_github_raw_url "JogoLeo/server-init/main/server-init.sh")
+    curl -fsSL --connect-timeout 5 --max-time 20 "$raw_url" 2>/dev/null | \
+        grep '^SCRIPT_VERSION=' | head -1 | cut -d'"' -f2
+}
+
+# 比较两个版本号：$1 > $2 时返回 0（用 sort -V 做自然排序）
+_version_gt() {
+    [[ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1)" == "$1" && "$1" != "$2" ]]
+}
+
+# 执行更新：备份 → 下载 → 校验 → 替换
+_do_update() {
+    local raw_url script_path backup_path
+    raw_url=$(_github_raw_url "JogoLeo/server-init/main/server-init.sh")
+
+    # 管道运行时 $0 是 /dev/fd/63，优先用已安装的 si 路径
+    if [[ -f "$0" && "$0" != /dev/fd/* ]]; then
+        script_path=$(realpath "$0")
+    elif [[ -f "$SI_INSTALL_PATH" ]]; then
+        script_path="$SI_INSTALL_PATH"
+    else
+        log_error "无法确定脚本路径，请在本地文件方式下更新"
+        return 1
+    fi
+
+    backup_path="${script_path}.bak.$(date +%Y%m%d%H%M%S)"
+    cp "$script_path" "$backup_path" || { log_error "备份失败"; return 1; }
+    log_info "已备份当前版本到: $backup_path"
+
+    if ! curl -fsSL --connect-timeout 5 --max-time 60 "$raw_url" -o "${script_path}.new"; then
+        log_error "下载新版本失败"
+        rm -f "${script_path}.new"
+        return 1
+    fi
+    # 校验下载内容是脚本，避免把 404 页面覆盖进去
+    if ! grep -q '^SCRIPT_VERSION=' "${script_path}.new"; then
+        log_error "下载内容校验失败，已保留原文件"
+        rm -f "${script_path}.new"
+        return 1
+    fi
+
+    mv -f "${script_path}.new" "$script_path"
+    chmod +x "$script_path"
+    log_success "更新完成（备份: $backup_path）"
+    echo -e "${GREEN}更新完成！请重新运行脚本以使用新版本${NC}"
+    return 0
+}
+
+# 手动检查更新（菜单项）
 check_update() {
     log_info "检查更新..."
     echo -e "${CYAN}正在从 GitHub 检查更新...${NC}"
 
-    # 获取最新版本
     local latest_version
-    latest_version=$(curl -sL "https://gh-proxy.org/https://raw.githubusercontent.com/JogoLeo/server-init/main/server-init.sh" 2>/dev/null | grep '^SCRIPT_VERSION=' | head -1 | cut -d'"' -f2)
+    latest_version=$(_fetch_latest_version)
 
     if [[ -z "$latest_version" ]]; then
         log_warn "无法获取最新版本信息，请检查网络连接"
@@ -1823,24 +2000,37 @@ check_update() {
     echo -e "  当前版本: ${GREEN}v${SCRIPT_VERSION}${NC}"
     echo -e "  最新版本: ${GREEN}v${latest_version}${NC}"
 
-    if [[ "$latest_version" != "$SCRIPT_VERSION" ]]; then
+    if _version_gt "$latest_version" "$SCRIPT_VERSION"; then
         echo ""
         if confirm "发现新版本 v${latest_version}，是否更新？"; then
-            log_info "正在下载最新版本..."
-            local script_path
-            script_path=$(realpath "$0")
-            local backup_path="${script_path}.bak.$(date +%Y%m%d%H%M%S)"
-            cp "$script_path" "$backup_path"
-            log_info "已备份当前版本到: $backup_path"
-
-            curl -sL "https://gh-proxy.org/https://raw.githubusercontent.com/JogoLeo/server-init/main/server-init.sh" -o "$script_path"
-            chmod +x "$script_path"
-            log_success "更新完成，请重新运行脚本"
-            echo -e "${GREEN}更新完成！请重新运行脚本以使用新版本${NC}"
-            exit 0
+            _do_update && exit 0
         fi
-    else
+    elif [[ "$latest_version" == "$SCRIPT_VERSION" ]]; then
         echo -e "${GREEN}当前已是最新版本${NC}"
+    else
+        echo -e "${YELLOW}本地版本较新（开发版），跳过更新${NC}"
+    fi
+}
+
+# 启动时自动检查更新（非阻断，询问后才更新）
+auto_check_update() {
+    log_info "启动时自动检查更新..."
+    local latest_version
+    latest_version=$(_fetch_latest_version) || return 0
+    [[ -z "$latest_version" ]] && return 0
+
+    if _version_gt "$latest_version" "$SCRIPT_VERSION"; then
+        echo ""
+        echo -e "${YELLOW}══════════════════════════════════════════════════════════${NC}"
+        echo -e "${YELLOW}发现新版本 ${NC}${CYAN}v${latest_version}${NC}${YELLOW}，当前 v${SCRIPT_VERSION}${NC}"
+        echo -e "${YELLOW}══════════════════════════════════════════════════════════${NC}"
+        if confirm "是否现在更新？"; then
+            if _do_update; then
+                exit 0
+            fi
+        else
+            log_info "用户跳过更新"
+        fi
     fi
 }
 
@@ -2093,7 +2283,7 @@ main_menu() {
         echo -e "  ${WHITE} 7.${NC}  BBR + FQ 加速"
         echo -e "  ${WHITE} 8.${NC}  DNS 优化"
         echo -e "  ${WHITE} 9.${NC}  限流自动关机"
-        echo -e "  ${WHITE}10.${NC}  一键安装 x-ui 面板"
+        echo -e "  ${WHITE}10.${NC}  x-ui 面板合集（x-ui / 3x-ui）"
         echo -e "  ${WHITE}11.${NC}  一键安装 Docker"
         echo -e "  ${WHITE}12.${NC}  Docker 镜像源配置"
         echo -e "  ${WHITE}13.${NC}  版本管理与更新"
@@ -2117,7 +2307,7 @@ main_menu() {
             7)  bbr_fq_menu;           ;;
             8)  optimize_dns;           ;;
             9)  rate_limit_shutdown;    ;;
-            10) install_xui;            break_end ;;
+            10) xui_menu;               ;;
             11) install_docker;         break_end ;;
             12) configure_docker_mirror ;;
             13) version_menu;           ;;
@@ -5231,6 +5421,9 @@ main() {
 
     # 检查网络
     check_network || true
+
+    # 启动时自动检查更新（非阻断，可跳过）
+    auto_check_update
 
     # 显示主菜单
     main_menu

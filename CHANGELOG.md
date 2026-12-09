@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.5.0] - 2026-12-09
+
+### Added
+
+- **启动自动更新**：脚本启动时自动检查 GitHub 最新版本，发现新版本提示并询问是否更新（可跳过，非阻断）。先备份旧版本再下载，校验内容含 `SCRIPT_VERSION` 后才替换，避免把错误页面覆盖进去。管道运行（`bash <(curl ...)`）时优先更新已安装的 `/usr/local/bin/si`
+- **GitHub 地址自适应**：`_detect_gh_raw_base()` 探测直连 `raw.githubusercontent.com` 是否可用，自动决定直连或加 `gh-proxy.org` 反代，结果缓存复用。更新检查、si 自安装、面板安装统一走此逻辑，不再硬编码代理
+- **x-ui 面板合集**（菜单 10）：改为子菜单，含 `x-ui（yonggekkk/x-ui-yg）` 与 `3x-ui（mhsanaei/3x-ui）` 两个安装项，安装地址按网络环境自适应
+
+### Changed
+
+- **SSH 登录管理**：密钥配置前新增「选择登录用户」（root / ubuntu）。选 ubuntu 时密钥写到 `/home/ubuntu/.ssh` 并 `chown` 给 ubuntu，`PermitRootLogin no` 禁用 root 直登；选 root 时密钥仍在 `/root/.ssh`，`PermitRootLogin prohibit-password`。安全前置检查、drop-in、生效值校验、提示文案同步适配
+
 ## [1.4.1] - 2026-12-09
 
 ### Fixed

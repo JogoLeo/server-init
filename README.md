@@ -8,14 +8,14 @@ Debian/Ubuntu 服务器初始配置脚本，用于在新装 Debian 或 Ubuntu �
 |------|------|------|
 | 1 | APT 换源（清华源） | 自动检测系统版本（Ubuntu/Debian），配置清华大学开源软件镜像站 |
 | 2 | 安装中文语言包和字体包 | 安装中文支持、字体和输入法（兼容 Debian） |
-| 3 | SSH 登录管理 | 自定义端口、密钥管理、自动检测 SSH 服务名 |
+| 3 | SSH 登录管理 | 自定义端口、可选登录用户（root/ubuntu）、密钥管理、自动检测 SSH 服务名 |
 | 4 | 安装 Fail2Ban | SSH 暴力破解防护 |
 | 5 | 防火墙管理（UFW） | 开启/关闭防火墙、管理端口规则 |
 | 6 | Linux 内核参数优化 | 多种优化模式：高性能/均衡/网站/直播/游戏 |
 | 7 | BBR + FQ 加速 | 内嵌 NetSpeed（BBR/BBRplus/LotServer + 内核管理），另有内置快速开启 |
 | 8 | DNS 优化 | 国内外 DNS 快速切换 |
 | 9 | 限流自动关机 | 流量超限自动关机，适合流量计费服务器 |
-| 10 | 一键安装 x-ui 面板 | 第三方 x-ui 面板安装 |
+| 10 | x-ui 面板合集 | x-ui（yonggekkk）与 3x-ui（mhsanaei）两个安装项 |
 | 11 | 一键安装 Docker | Docker 引擎安装 |
 | 12 | Docker 镜像源配置 | 配置 Docker 镜像加速 |
 | 13 | 版本管理与更新 | 检查更新、查看版本 |
@@ -87,6 +87,18 @@ ls -l /usr/local/bin/si
 sudo rm -f /usr/local/bin/si
 ```
 
+### 6. 启动自动更新与代理自适应
+
+脚本启动时会自动检查 GitHub 上的最新版本：
+
+- 发现新版本会提示并询问是否更新，**可以直接跳过**（不强制、不阻断进入菜单）
+- 更新前先备份旧脚本，下载后校验内容才替换，避免把错误页面覆盖进去
+- 用 `bash <(curl ...)` 管道方式运行时，更新的是已安装的 `/usr/local/bin/si`
+
+**代理自适应**：脚本会探测 `raw.githubusercontent.com` 是否直连可达，自动决定用直连还是 `gh-proxy.org` 反代，结果缓存复用。国内服务器走反代、海外直连，不需要手动改地址。更新检查、si 自安装、面板安装都统一走这套逻辑。
+
+也可以随时在菜单 13「版本管理与更新」里手动检查。
+
 ## 功能详细说明
 
 ### 1. APT 换源（清华源）
@@ -111,10 +123,12 @@ sudo rm -f /usr/local/bin/si
 ### 3. SSH 登录管理
 
 - 自定义 SSH 端口（默认 22，用户可自行输入）
+- **选择登录用户**（root / ubuntu）：密钥写入对应用户的家目录并修正属主
+  - 选 **root**：密钥放 `/root/.ssh`，`PermitRootLogin prohibit-password`
+  - 选 **ubuntu**：密钥放 `/home/ubuntu/.ssh`，`PermitRootLogin no`（禁用 root 直登，更安全）
 - 密钥管理：自动生成新密钥对 / 手动输入公钥 / 跳过（自动检测重复公钥）
 - 禁用密码登录：`PasswordAuthentication no`
 - 启用密钥登录：`PubkeyAuthentication yes`
-- 启用 root 密钥登录：`PermitRootLogin prohibit-password`
 - 自动检测 SSH 服务名（`ssh.service` 或 `sshd.service`），兼容 Debian/Ubuntu
 - **处理 `sshd_config.d` 覆盖**（Ubuntu 22.04+/24.04 关键修复）：云镜像自带的 `50-cloud-init.conf` 常写 `PasswordAuthentication yes`，而 OpenSSH 采用「首次出现的值优先」，主配置末尾的 `no` 会被抢先的 `yes` 覆盖。脚本会生成排序最前的 `00-server-init.conf` 写入安全项，并注释掉其它 drop-in 中的冲突指令，最后用 `sshd -T` 校验实际生效值
 - **自动识别 systemd socket 激活**（Ubuntu 24.04+/26.04、Debian 13+ 默认启用）：
@@ -126,7 +140,7 @@ sudo rm -f /usr/local/bin/si
 - 自动创建 SSH 特权分离目录 `/run/sshd`，避免容器 / 重启后出现 `Missing privilege separation directory` 错误
 - 配置修改前自动备份
 - 重启前进行配置语法检查（`sshd -t`）
-- **安全前置**：先确认 `/root/.ssh/authorized_keys` 有可用公钥，才允许关闭密码登录；公钥为空时直接中止，避免把自己锁在外面
+- **安全前置**：先确认所选用户的 `authorized_keys` 有可用公钥，才允许关闭密码登录；公钥为空时直接中止，避免把自己锁在外面
 - 提示用户保持当前连接并测试新连接
 
 #### 关闭密码登录后的 VNC 登录
@@ -223,11 +237,24 @@ vncviewer 127.0.0.1:5901
 - 通过 crontab 每分钟检测流量
 - 超过阈值自动关机
 
-### 10. 一键安装 x-ui 面板
+### 10. x-ui 面板合集
 
-执行命令：
+主菜单第 10 项进入子菜单：
+
+| 选项 | 面板 | 安装源 |
+|------|------|--------|
+| 1 | x-ui | `yonggekkk/x-ui-yg` |
+| 2 | 3x-ui | `mhsanaei/3x-ui` |
+
+两者均为第三方脚本，安装前会二次确认。安装地址按当前网络环境**自动选择直连或 gh-proxy 反代**（见「启动自动更新」一节），不需要手动改地址。
+
+等价手动命令：
+
 ```bash
-bash <(wget -qO- https://gh-proxy.org/https://raw.githubusercontent.com/yonggekkk/x-ui-yg/main/install.sh)
+# x-ui
+bash <(curl -Ls https://raw.githubusercontent.com/yonggekkk/x-ui-yg/main/install.sh)
+# 3x-ui
+bash <(curl -Ls https://raw.githubusercontent.com/mhsanaei/3x-ui/master/install.sh)
 ```
 
 ### 11. 一键安装 Docker
